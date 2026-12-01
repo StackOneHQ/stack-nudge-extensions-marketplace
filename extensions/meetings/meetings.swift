@@ -415,7 +415,7 @@ struct MeetingsConfig: Equatable {
     var leadMinutes = 10
     var summary = SummarySettings()
     var detectJoin = true
-    // Calendar names or identifiers to watch; empty means every calendar.
+    // Identifiers of the calendars to watch; empty means every calendar.
     var calendars: [String] = []
 }
 
@@ -435,7 +435,7 @@ extension MeetingsConfig {
             summary.minutes = minutes
         }
         detectJoin = Self.flag(values[Self.joinKey], default: true)
-        calendars = CalendarFilter.names(values[Self.calendarsKey])
+        calendars = CalendarFilter.identifiers(values[Self.calendarsKey])
     }
 
     private static func flag(_ raw: String?, default fallback: Bool) -> Bool {
@@ -447,16 +447,68 @@ extension MeetingsConfig {
     }
 }
 
+struct CalendarInfo: Equatable {
+    var id: String
+    var title: String
+    var source: String
+}
+
 enum CalendarFilter {
     // A comma-separated list, trimmed, without empty entries.
-    static func names(_ raw: String?) -> [String] {
+    static func identifiers(_ raw: String?) -> [String] {
         (raw ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    static func matches(title: String, id: String, wanted: [String]) -> Bool {
-        guard !wanted.isEmpty else { return true }
-        let lowered = wanted.map { $0.lowercased() }
-        return lowered.contains(title.lowercased()) || lowered.contains(id.lowercased())
+    // A selected calendar that is gone is ignored, and a selection of nothing
+    // but gone calendars watches everything rather than nothing.
+    static func select(_ calendars: [CalendarInfo], wanted: [String]) -> [CalendarInfo] {
+        let chosen = calendars.filter { wanted.contains($0.id) }
+        return chosen.isEmpty ? calendars : chosen
+    }
+}
+
+// What Settings offers for the Calendars key, sent as a `choices` message.
+enum CalendarChoices {
+    // The host's limits: more options, or a value or label with a control
+    // character, surrounding spaces or too many characters, and it refuses the
+    // whole message. So one odd calendar is left out rather than costing the rest.
+    static let maxOptions = 64
+    static let maxLength = 256
+
+    private static let unsafe = CharacterSet.controlCharacters.union(.newlines).union(.illegalCharacters)
+
+    private static func tidy(_ text: String) -> String {
+        let spaced = String(String.UnicodeScalarView(text.unicodeScalars.map { unsafe.contains($0) ? " " : $0 }))
+        let words = spaced.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        return String(String.UnicodeScalarView(words.unicodeScalars.prefix(maxLength))).trimmingCharacters(in: .whitespaces)
+    }
+
+    // The identifier is the saved value, so it can't be repaired, and the
+    // stored list is comma-separated, so it can't hold a comma.
+    private static func usableValue(_ id: String) -> String? {
+        guard !id.isEmpty, id.unicodeScalars.count <= maxLength, !id.contains(","),
+              id == id.trimmingCharacters(in: .whitespaces),
+              !id.unicodeScalars.contains(where: { unsafe.contains($0) }) else { return nil }
+        return id
+    }
+
+    static func options(_ calendars: [CalendarInfo]) -> [[String: String]] {
+        func order(_ a: String, _ b: String) -> ComparisonResult { a.localizedCaseInsensitiveCompare(b) }
+        let sorted = calendars.sorted {
+            let bySource = order($0.source, $1.source)
+            return bySource == .orderedSame ? order($0.title, $1.title) == .orderedAscending : bySource == .orderedAscending
+        }
+        let options = sorted.compactMap { c -> [String: String]? in
+            guard let value = usableValue(c.id) else { return nil }
+            let title = tidy(c.title), source = tidy(c.source)
+            let label = tidy([title.isEmpty ? "(no title)" : title, source].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+            return ["value": value, "label": label]
+        }
+        return Array(options.prefix(maxOptions))
+    }
+
+    static func message(_ options: [[String: String]]) -> [String: Any] {
+        ["type": "choices", "key": MeetingsConfig.calendarsKey, "options": options]
     }
 }
 
@@ -787,7 +839,7 @@ enum TodayRows {
     // The tab's document, schema 1: what is left of today, in order, the
     // meeting in progress marked. The first row is the one that matters, so a
     // tab that opens on its first row opens on the right one.
-    static func document(meetings: [Meeting], now: Date, access: CalendarAccess, issue: String?) -> [String: Any] {
+    static func document(meetings: [Meeting], now: Date, access: CalendarAccess) -> [String: Any] {
         func message(_ state: String, _ text: String) -> [String: Any] {
             ["schema": 1, "state": state, "message": text]
         }
@@ -799,7 +851,6 @@ enum TodayRows {
         case .granted:
             break
         }
-        if let issue { return message("empty", issue) }
         let today = MeetingDiff.todaysMeetings(meetings, now: now)
         let left = today.filter { phase($0, now: now) != .past }
         guard !left.isEmpty else { return message("empty", today.isEmpty ? "No meetings today" : "No more meetings today") }
@@ -829,6 +880,7 @@ protocol Host {
     func post(_ notice: MeetingNotice)
     func retract(key: String)
     func document(_ document: [String: Any])
+    func choices(_ message: [String: Any])
     func open(_ url: URL)
 }
 
@@ -860,6 +912,7 @@ struct StdoutHost: Host {
     func post(_ notice: MeetingNotice) { Out.send(["type": "feed", "event": notice.feedEvent()]) }
     func retract(key: String) { Out.send(["type": "retract", "key": key]) }
     func document(_ document: [String: Any]) { Out.send(["type": "document", "document": document]) }
+    func choices(_ message: [String: Any]) { Out.send(message) }
 
     // Only links the extension built or read from the event's own join fields.
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
@@ -915,7 +968,7 @@ final class Meetings: @unchecked Sendable {
     private var debounce: DispatchWorkItem?
     private var granted = false
     var access: CalendarAccess = .notDetermined
-    private var issue: String?
+    private var lastChoices: Data?
     private var snapshotNow: [Meeting] = []
     private var lastDocument: Data?
     private var rows: [String: Meeting] = [:]
@@ -1042,16 +1095,23 @@ final class Meetings: @unchecked Sendable {
 
     private func refresh() {
         guard granted else { return }
-        let all = ek.calendars(for: .event).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        let selected = all.filter { CalendarFilter.matches(title: $0.title, id: $0.calendarIdentifier, wanted: config.calendars) }
-        issue = nil
-        if selected.isEmpty, !config.calendars.isEmpty {
-            issue = "No calendar is called \(config.calendars.joined(separator: ", ")). Calendars on this Mac: "
-                + all.map(\.title).joined(separator: ", ")
-        }
+        let all = ek.calendars(for: .event)
+        let infos = all.map { CalendarInfo(id: $0.calendarIdentifier, title: $0.title, source: $0.source?.title ?? "") }
+        offer(infos)
+        let wanted = Set(CalendarFilter.select(infos, wanted: config.calendars).map(\.id))
+        let selected = all.filter { wanted.contains($0.calendarIdentifier) }
         let signature = selected.map(\.calendarIdentifier).sorted().joined(separator: ",")
         let now = clock()
         apply(current: snapshot(now: now, calendars: selected), signature: signature, now: now)
+    }
+
+    // The calendar list for Settings, sent when it first becomes known and
+    // whenever it changes.
+    func offer(_ calendars: [CalendarInfo]) {
+        let message = CalendarChoices.message(CalendarChoices.options(calendars))
+        guard let data = Out.line(message), data != lastChoices else { return }
+        lastChoices = data
+        host.choices(message)
     }
 
     // Everything after the calendar has been read: diffs, reminders, the summary and the join check.
@@ -1151,7 +1211,7 @@ final class Meetings: @unchecked Sendable {
 
     private func publish() {
         let now = clock()
-        let document = TodayRows.document(meetings: snapshotNow, now: now, access: access, issue: issue)
+        let document = TodayRows.document(meetings: snapshotNow, now: now, access: access)
         rows = Dictionary(MeetingDiff.todaysMeetings(snapshotNow, now: now).filter { TodayRows.phase($0, now: now) != .past }
             .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         guard let data = Out.line(document), data != lastDocument else { return }
@@ -1251,11 +1311,13 @@ final class FakeHost: Host {
     var posts: [MeetingNotice] = []
     var retracted: [String] = []
     var documents: [[String: Any]] = []
+    var choiceMessages: [[String: Any]] = []
     var opened: [URL] = []
 
     func post(_ notice: MeetingNotice) { posts.append(notice); live[notice.key] = notice }
     func retract(key: String) { retracted.append(key); live[key] = nil }
     func document(_ document: [String: Any]) { documents.append(document) }
+    func choices(_ message: [String: Any]) { choiceMessages.append(message) }
     func open(_ url: URL) { opened.append(url) }
 
     var reminders: [MeetingNotice] { live.values.filter { $0.key.hasPrefix("meeting:") } }
@@ -1840,15 +1902,14 @@ func selfTest() -> Int32 {
         eq(h14.opened.count, 2, "a meeting that is over has no row to press")
 
         let evening = date(21, 18)
-        func state(_ ms: [Meeting], _ when: Date, _ access: CalendarAccess = .granted, _ issue: String? = nil) -> (String?, String?) {
-            let d = TodayRows.document(meetings: ms, now: when, access: access, issue: issue)
+        func state(_ ms: [Meeting], _ when: Date, _ access: CalendarAccess = .granted) -> (String?, String?) {
+            let d = TodayRows.document(meetings: ms, now: when, access: access)
             return (d["state"] as? String, d["message"] as? String)
         }
         check(state(day, evening) == ("empty", "No more meetings today"), "all over for the day")
         check(state([], base) == ("empty", "No meetings today"), "nothing today")
         eq(state([], base, .denied).0, "error", "denied is an error")
         eq(state([], base, .notDetermined).0, "empty", "waiting for access")
-        check(state(day, base, .granted, "No calendar is called X").1 == "No calendar is called X", "a calendar filter that matches nothing says so")
         eq(TodayRows.phase(meeting("a", in: -60), now: now), .past, "phase: past")
         eq(TodayRows.phase(meeting("b", in: -10), now: now), .now, "phase: now")
         eq(TodayRows.phase(meeting("c", in: 30), now: now), .upcoming, "phase: upcoming")
@@ -1867,22 +1928,76 @@ func selfTest() -> Int32 {
         let c = MeetingsConfig(values: [
             MeetingsConfig.leadKey: "15", MeetingsConfig.summaryKey: "false", MeetingsConfig.summaryTimeKey: "08:30",
             MeetingsConfig.weekdaysOnlyKey: "false", MeetingsConfig.summaryEmptyKey: "true", MeetingsConfig.joinKey: "false",
-            MeetingsConfig.calendarsKey: " Work , ABC-123,, ",
+            MeetingsConfig.calendarsKey: " id-1 , ID-2,, ",
         ])
         eq(c.leadMinutes, 15, "lead")
         check(!c.summary.enabled && !c.summary.weekdaysOnly && c.summary.announceEmpty && !c.detectJoin, "toggles")
         eq(c.summary.minutes, 8 * 60 + 30, "summary time")
-        eq(c.calendars, ["Work", "ABC-123"], "calendar list")
+        eq(c.calendars, ["id-1", "ID-2"], "calendar list")
 
         let odd = MeetingsConfig(values: [MeetingsConfig.leadKey: "7", MeetingsConfig.summaryTimeKey: "11:00", MeetingsConfig.joinKey: "maybe"])
         eq(odd.leadMinutes, 10, "a lead that is not offered falls back")
         eq(odd.summary.minutes, 9 * 60, "a time that is not offered falls back")
         check(odd.detectJoin, "a toggle that is neither falls back")
 
-        check(CalendarFilter.matches(title: "Work", id: "i1", wanted: []), "no filter matches all")
-        check(CalendarFilter.matches(title: "Work", id: "i1", wanted: ["work"]), "by name, any case")
-        check(CalendarFilter.matches(title: "Work", id: "I1", wanted: ["i1"]), "by identifier")
-        check(!CalendarFilter.matches(title: "Home", id: "i2", wanted: ["work"]), "not another calendar")
+        let cals = [CalendarInfo(id: "i1", title: "Work", source: "iCloud"), CalendarInfo(id: "i2", title: "Home", source: "iCloud")]
+        eq(CalendarFilter.select(cals, wanted: []), cals, "no selection watches all")
+        eq(CalendarFilter.select(cals, wanted: ["i2"]).map(\.id), ["i2"], "by identifier")
+        eq(CalendarFilter.select(cals, wanted: ["i2", "gone"]).map(\.id), ["i2"], "a gone calendar is ignored")
+        eq(CalendarFilter.select(cals, wanted: ["gone"]), cals, "only gone calendars watch all")
+        eq(CalendarFilter.select(cals, wanted: ["work"]), cals, "a name is not an identifier")
+    }
+
+    // MARK: Calendar choices
+
+    do {
+        let sep = " \u{00B7} "
+        let opts = CalendarChoices.options([
+            CalendarInfo(id: "b", title: "Work", source: "iCloud"),
+            CalendarInfo(id: "a", title: "Home", source: "iCloud"),
+            CalendarInfo(id: "c", title: "Team", source: "Google"),
+        ])
+        eq(opts.map { $0["value"] ?? "" }, ["c", "a", "b"], "options sort by source, then title")
+        eq(opts.first?["label"], "Team" + sep + "Google", "label is title and source")
+
+        let odd = CalendarChoices.options([
+            CalendarInfo(id: "ok", title: "  Line\nbreak\u{0007}  ", source: ""),
+            CalendarInfo(id: "has,comma", title: "A", source: "S"),
+            CalendarInfo(id: " padded", title: "B", source: "S"),
+            CalendarInfo(id: "bad\nid", title: "C", source: "S"),
+            CalendarInfo(id: "", title: "D", source: "S"),
+            CalendarInfo(id: String(repeating: "x", count: 257), title: "E", source: "S"),
+            CalendarInfo(id: "empty", title: "", source: ""),
+            CalendarInfo(id: "long", title: String(repeating: "t", count: 400), source: "S"),
+        ])
+        eq(odd.map { $0["value"] ?? "" }.sorted(), ["empty", "long", "ok"], "calendars that can't be offered are skipped")
+        eq(odd.first { $0["value"] == "ok" }?["label"], "Line break", "control characters become spaces")
+        eq(odd.first { $0["value"] == "empty" }?["label"], "(no title)", "an untitled calendar still has a label")
+        eq(odd.first { $0["value"] == "long" }?["label"]?.unicodeScalars.count, CalendarChoices.maxLength, "a long label is cut")
+        let valid = odd.allSatisfy { o in
+            [o["value"] ?? "", o["label"] ?? ""].allSatisfy { text in
+                !text.isEmpty && text.count <= CalendarChoices.maxLength && text == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    && !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
+            }
+        }
+        check(valid, "every option meets the host's rule")
+
+        let many = (0..<100).map { CalendarInfo(id: "id\($0)", title: "Cal \($0)", source: "S") }
+        eq(CalendarChoices.options(many).count, CalendarChoices.maxOptions, "options are capped")
+
+        let message = CalendarChoices.message(opts)
+        let decoded = Out.line(message).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        check(decoded?["type"] as? String == "choices" && decoded?["key"] as? String == MeetingsConfig.calendarsKey, "choices message for the calendars key")
+        check((Out.line(CalendarChoices.message(CalendarChoices.options(many))) ?? Data()).count < Out.maxLineBytes, "choices line under 64 KB")
+
+        let host = FakeHost()
+        let w = Meetings(host: host, stateDir: NSTemporaryDirectory() + "meetings-selftest-choices-" + UUID().uuidString, detector: FakeJoinDetector(.unknown), autoSchedule: false)
+        let list = [CalendarInfo(id: "a", title: "Home", source: "iCloud")]
+        w.offer(list)
+        w.offer(list)
+        eq(host.choiceMessages.count, 1, "an unchanged list is sent once")
+        w.offer(list + [CalendarInfo(id: "b", title: "Work", source: "iCloud")])
+        eq(host.choiceMessages.count, 2, "a changed list is sent again")
     }
 
     // MARK: Output
@@ -1897,7 +2012,7 @@ func selfTest() -> Int32 {
             return Meeting(id: "m\(i)", itemId: r.itemId, title: r.title, start: r.start, end: r.end, location: "", organizer: "",
                            joinUrl: meet, calendar: "Work", notes: r.notes)
         }
-        let doc = TodayRows.document(meetings: crowd, now: date(21, 12), access: .granted, issue: nil)
+        let doc = TodayRows.document(meetings: crowd, now: date(21, 12), access: .granted)
         check(!(Out.line(["type": "document", "document": doc]) ?? Data()).isEmpty, "a crowded day still encodes")
     }
 

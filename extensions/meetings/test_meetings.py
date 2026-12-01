@@ -54,7 +54,8 @@ class Program(unittest.TestCase):
         # calendar re-sync; the heads-up that the start alert replaces under one
         # key and that goes five minutes after the start; joining clearing it;
         # the morning summary's time, weekdays and catch-up until noon; join
-        # link and join-target parsing; the Today rows; config parsing. See
+        # link and join-target parsing; the Today rows; config parsing; the
+        # calendar choices and the selection rule. See
         # selfTest() in meetings.swift.
         result = subprocess.run([str(self.binary), "--self-test"],
                                 capture_output=True, text=True, timeout=60)
@@ -185,6 +186,13 @@ class Manifest(unittest.TestCase):
         self.assertIs(defaults["STACKNUDGE_EXT_MEETINGS_WEEKDAYS_ONLY"], True)
         self.assertIs(defaults["STACKNUDGE_EXT_MEETINGS_SUMMARY_EMPTY"], False)
         self.assertIs(defaults["STACKNUDGE_EXT_MEETINGS_JOIN"], True)
+
+    def test_calendars_are_picked_from_a_list_the_program_offers(self):
+        entry = self.config["STACKNUDGE_EXT_MEETINGS_CALENDARS"]
+        self.assertEqual(entry["type"], "dynamic")
+        self.assertIs(entry["multiple"], True)
+        self.assertNotIn("placeholder", entry)
+        self.assertNotIn("default", entry)
 
     def test_its_tier_is_recorded_for_review(self):
         # Meetings reads the calendar, a hardware-class capability only

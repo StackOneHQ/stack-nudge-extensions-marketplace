@@ -2,7 +2,7 @@
   "id": "meetings",
   "name": "Meetings",
   "description": "Reminders before meetings, and today's on a tab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schema": 2,
   "mode": "service",
   "capabilities": [
@@ -99,8 +99,9 @@
     {
       "key": "STACKNUDGE_EXT_MEETINGS_CALENDARS",
       "label": "Calendars",
-      "help": "Calendar names or identifiers to watch, separated by commas. Empty watches every calendar. A name that matches nothing is listed with the calendars on this Mac in the Today tab.",
-      "placeholder": "Work, Team"
+      "help": "Which calendars to watch. None ticked watches all of them.",
+      "type": "dynamic",
+      "multiple": true
     }
   ]
 }

@@ -34,6 +34,8 @@ addresses of browsers that are already running (through `osascript`, after you g
 to each), the process list for Zoom's helper, and, if you have granted Screen Recording, Teams
 window titles. It compares them with the meeting's link, keeps none of them, and sends nothing.
 Opening a meeting from the Today tab hands its link, or its event in Calendar, to macOS.
+The Calendars setting lists the names and accounts of your calendars. They go to stack-nudge's
+Settings page on the Mac and nowhere else.
 
 It keeps the next seven days' snapshot in `state.json` in its own directory (title, times,
 location, organiser, link and calendar name of each meeting, but not notes), readable only by
