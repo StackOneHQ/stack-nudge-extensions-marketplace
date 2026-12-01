@@ -191,7 +191,7 @@ class Manifest(unittest.TestCase):
         entry = self.config["STACKNUDGE_EXT_MEETINGS_CALENDARS"]
         self.assertEqual(entry["type"], "dynamic")
         self.assertIs(entry["multiple"], True)
-        self.assertNotIn("placeholder", entry)
+        self.assertEqual(entry.get("placeholder"), "All")
         self.assertNotIn("default", entry)
 
     def test_its_tier_is_recorded_for_review(self):
