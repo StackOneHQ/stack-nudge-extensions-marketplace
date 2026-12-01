@@ -188,7 +188,21 @@ enum MeetingDiff {
     }
 
     // The key of a meeting's notice about a change, so a later change replaces it.
-    static func changeKey(_ m: Meeting) -> String { "change:\(m.id)" }
+    static func changeKey(_ m: Meeting) -> String { "change:\(shortId(m.id))" }
+
+    // A feed key may only hold [A-Za-z0-9-_.:] and 64 characters, and EventKit ids hold "@" and run longer.
+    static func shortId(_ id: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in id.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(hash, radix: 16)
+    }
+
+    // The host's rule for a feed or retract key.
+    static func isFeedKey(_ key: String) -> Bool {
+        !key.isEmpty && key.count <= 64 && key.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.:".unicodeScalars.contains($0))
+        }
+    }
 
     // `since` is the previous refresh: a meeting that only shows up now but was
     // created long before arrived through a slow initial sync, so it is not
@@ -248,7 +262,7 @@ enum MeetingDiff {
 
     // Also the feed key of the meeting's reminder, so the heads-up, the start
     // alert and the removal on joining all name the same row.
-    static func dueKey(_ m: Meeting) -> String { "meeting:\(m.id):\(Int(m.start.timeIntervalSince1970))" }
+    static func dueKey(_ m: Meeting) -> String { "meeting:\(shortId(m.id)):\(Int(m.start.timeIntervalSince1970))" }
 
     // Meetings inside their heads-up window that have not fired yet.
     static func due(_ meetings: [Meeting], fired: Set<String>, lead: TimeInterval, now: Date) -> [Meeting] {
@@ -1410,7 +1424,7 @@ func selfTest() -> Int32 {
         eq(out.first?.title, "New meeting: Standup", "added title")
         eq(out.first?.severity, .info, "added severity")
         check(out.first?.body.hasSuffix(", Ana") == true, "added body names the organiser")
-        eq(out.first?.key, "change:a", "a change notice is keyed by its meeting")
+        eq(out.first?.key, "change:\(MeetingDiff.shortId("a"))", "a change notice is keyed by its meeting")
     }
 
     do {
@@ -1486,7 +1500,7 @@ func selfTest() -> Int32 {
 
     do {
         let m = meeting("a", in: 10)
-        eq(MeetingDiff.dueKey(m), "meeting:a:\(Int(m.start.timeIntervalSince1970))", "the key names the meeting and its start")
+        eq(MeetingDiff.dueKey(m), "meeting:\(MeetingDiff.shortId("a")):\(Int(m.start.timeIntervalSince1970))", "the key names the meeting and its start")
         let started = MeetingDiff.startNotice(m)
         eq(started.key, MeetingDiff.soonNotice(m, now: now).key, "the start alert replaces the heads-up")
         eq(started.severity, .alert, "start alert severity")
@@ -2014,6 +2028,16 @@ func selfTest() -> Int32 {
         }
         let doc = TodayRows.document(meetings: crowd, now: date(21, 12), access: .granted)
         check(!(Out.line(["type": "document", "document": doc]) ?? Data()).isEmpty, "a crowded day still encodes")
+    }
+
+    do { // every feed key passes the host's rule, for EventKit-shaped ids
+        let ek = "A9609CBF-15A7-43D7-A1B2-0123456789AB:040000008200E00074C5B7101A82E008@1800003600"
+        let m = meeting(ek)
+        let keys = [MeetingDiff.dueKey(m), MeetingDiff.changeKey(m),
+                    MeetingDiff.summaryNotice([m], now: now, announceEmpty: true)?.key ?? ""]
+        for key in keys { check(MeetingDiff.isFeedKey(key), "feed key \(key) fits the host's rule") }
+        eq(MeetingDiff.shortId(ek), MeetingDiff.shortId(ek), "the short id is stable")
+        check(MeetingDiff.shortId(ek) != MeetingDiff.shortId(ek + "x"), "different ids get different short ids")
     }
 
     print(failures == 0 ? "meetings self-test: ok" : "meetings self-test: \(failures) failed")
