@@ -101,7 +101,8 @@
       "label": "Calendars",
       "help": "Which calendars to watch. None ticked watches all of them.",
       "type": "dynamic",
-      "multiple": true
+      "multiple": true,
+      "placeholder": "All"
     }
   ]
 }
