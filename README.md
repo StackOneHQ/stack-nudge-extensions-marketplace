@@ -8,6 +8,7 @@ updates extensions from it, separately from releases of the app itself.
 |---|---|
 | `away` | Notices when you walk away from the Mac with your phone, so stack-nudge can lock the screen. A service, at `trusted` |
 | `derby` | The Token Derby, a shared horse race scored on tokens produced |
+| `meetings` | Reminds you before meetings, tells you when one is added, moved or cancelled, and lists today's on a Today tab. A service, at `trusted` |
 | `pylon` | Customer issues in your Pylon workspace that are waiting on a response, with a banner before a first-response SLA runs out |
 | `system` | CPU, memory and disk at a glance |
 
@@ -49,7 +50,7 @@ every change to an extension bumps its version, and CI fails one that doesn't.
 
 ## What you need
 
-- python3, for the extensions and their tests, and the Xcode Command Line Tools for `away`
+- python3, for the extensions and their tests, and the Xcode Command Line Tools for `away` and `meetings`
 - Node 22.23.4 and pnpm 11.17.0, for the lint, the script specs and the git hooks
 - shellcheck and actionlint if you want those checks to run; they're skipped otherwise
 
