@@ -1,0 +1,122 @@
+{
+  "id": "meetings",
+  "name": "Meetings",
+  "description": "Reminders before meetings, and today's on a tab",
+  "version": "0.5.0",
+  "schema": 2,
+  "mode": "service",
+  "capabilities": [
+    "calendar",
+    "feed"
+  ],
+  "tab": {
+    "label": "Today"
+  },
+  "run": "./run",
+  "requires": [
+    "swiftc"
+  ],
+  "handshakeSeconds": 90,
+  "config": [
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_LEAD",
+      "label": "Heads-up before",
+      "help": "How long before a meeting it appears in Events.",
+      "type": "choice",
+      "options": [
+        {
+          "value": "5",
+          "label": "5 min"
+        },
+        {
+          "value": "10",
+          "label": "10 min"
+        },
+        {
+          "value": "15",
+          "label": "15 min"
+        }
+      ],
+      "default": "10"
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_SUMMARY",
+      "label": "Morning summary",
+      "help": "One banner with the day's meetings. Sent when the Mac wakes if it was asleep at the time, but never after noon.",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_SUMMARY_TIME",
+      "label": "Summary time",
+      "help": "When the morning summary goes out.",
+      "type": "choice",
+      "options": [
+        {
+          "value": "08:00",
+          "label": "08:00"
+        },
+        {
+          "value": "08:30",
+          "label": "08:30"
+        },
+        {
+          "value": "09:00",
+          "label": "09:00"
+        },
+        {
+          "value": "09:30",
+          "label": "09:30"
+        },
+        {
+          "value": "10:00",
+          "label": "10:00"
+        }
+      ],
+      "default": "09:00"
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_WEEKDAYS_ONLY",
+      "label": "Weekdays only",
+      "help": "Skip the morning summary on Saturday and Sunday.",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_SUMMARY_EMPTY",
+      "label": "Summary on empty days",
+      "help": "Say so when there are no meetings today.",
+      "type": "toggle",
+      "default": false
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_JOIN",
+      "label": "Clear when joined",
+      "help": "Remove a meeting's reminder once you are in it: a Meet tab in a running browser (macOS asks for Automation per browser), Zoom's helper process, or a Teams meeting window (needs Screen Recording).",
+      "type": "toggle",
+      "default": true
+    },
+    {
+      "key": "STACKNUDGE_EXT_MEETINGS_CALENDARS",
+      "label": "Calendars",
+      "help": "Which calendars to watch. None ticked watches all of them.",
+      "type": "dynamic",
+      "multiple": true,
+      "placeholder": "All"
+    }
+  ],
+  "debug": [
+    {
+      "id": "preview:soon:10",
+      "label": "Starts in 10 min"
+    },
+    {
+      "id": "preview:soon:5",
+      "label": "Starts in 5 min"
+    },
+    {
+      "id": "preview:start",
+      "label": "Starting now"
+    }
+  ]
+}
