@@ -47,6 +47,13 @@ struct Meeting: Codable, Equatable {
     }
 
     // Notes as one plain line, for a row that has no room for the invite's HTML.
+    // The description as plain text with its line breaks kept, for a tooltip.
+    func notesText(limit: Int) -> String {
+        guard let notes, limit > 1 else { return "" }
+        let text = MeetingText.plain(notes)
+        return text.count > limit ? String(text.prefix(limit - 1)) + "\u{2026}" : text
+    }
+
     func notesSnippet(limit: Int = 160) -> String {
         guard let notes else { return "" }
         let flat = MeetingText.plain(notes).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
@@ -853,6 +860,16 @@ enum TodayRows {
     // The tab's document, schema 1: what is left of today, in order, the
     // meeting in progress marked. The first row is the one that matters, so a
     // tab that opens on its first row opens on the right one.
+    // Shown on hover: which calendar the meeting is on, then its description,
+    // within the host's 1024-character cap for a tooltip.
+    static func tooltip(_ m: Meeting) -> String {
+        let head = "Calendar: \(m.calendar)"
+        let notes = m.notesText(limit: tooltipLimit - head.count - 2)
+        return notes.isEmpty ? head : head + "\n\n" + notes
+    }
+
+    static let tooltipLimit = 1024
+
     static func document(meetings: [Meeting], now: Date, access: CalendarAccess) -> [String: Any] {
         func message(_ state: String, _ text: String) -> [String: Any] {
             ["schema": 1, "state": state, "message": text]
@@ -878,11 +895,13 @@ enum TodayRows {
             if !value.isEmpty { row["value"] = value }
             let notes = m.notesSnippet(limit: 120)
             if !notes.isEmpty { row["footnote"] = notes }
+            row["tooltip"] = tooltip(m)
             return row
         }
         return ["schema": 1, "state": "ok",
                 "header": ["title": "Today", "trailing": "\(left.count) left"],
-                "rows": rows]
+                "rows": rows,
+                "actions": [["id": "refresh", "label": "Refresh", "key": "r"]]]
     }
 }
 
@@ -1024,8 +1043,9 @@ final class Meetings: @unchecked Sendable {
         if started { tick() }
     }
 
-    // A key pressed on the tab: ⏎ on a meeting's row opens it.
+    // A key pressed on the tab: ⏎ on a meeting's row opens it, R reads the calendar again.
     func press(id: String?, row: String?) {
+        if id == "refresh" { return tick() }
         guard id == "join" || id == "open", let row, let meeting = rows[row], let url = URL(string: meeting.link) else { return }
         host.open(url)
     }
@@ -1901,6 +1921,12 @@ func selfTest() -> Int32 {
         eq(rows.first?["value"] as? String, "Now", "the meeting in progress is marked")
         eq(rows.first?["lead"] as? String, "11:45", "a row leads with its start")
         eq(rows.first?["footnote"] as? String, "Agenda", "a row carries its notes")
+        check((rows.first?["tooltip"] as? String ?? "").hasPrefix("Calendar: "), "a row's tooltip names its calendar")
+        check((rows.first?["tooltip"] as? String ?? "").hasSuffix("\n\nAgenda"), "a row's tooltip carries its description")
+        eq((doc["actions"] as? [[String: Any]])?.first?["key"] as? String, "r", "R refreshes the tab")
+        let long = Meeting(id: "l", itemId: "l", title: "L", start: base, end: base, location: "", organizer: "", joinUrl: "",
+                           calendar: "Work", created: nil, notes: String(repeating: "word ", count: 600))
+        eq(TodayRows.tooltip(long).count, TodayRows.tooltipLimit, "a tooltip fits the host's cap")
         eq((rows.first?["actions"] as? [[String: Any]])?.first?["id"] as? String, "join", "a meeting with a link joins")
         eq((rows.last?["actions"] as? [[String: Any]])?.first?["id"] as? String, "open", "one without opens the event")
         eq((rows.first?["actions"] as? [[String: Any]])?.first?["key"] as? String, "return", "return is the key")
