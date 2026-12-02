@@ -298,9 +298,12 @@ enum MeetingDiff {
             .map(\.start).filter { $0 > now }.min()
     }
 
+    // A heads-up this close is an alert, not just something to act on.
+    static let alertWithin = 5
+
     static func soonNotice(_ m: Meeting, now: Date) -> MeetingNotice {
         let minutes = max(1, Int((m.start.timeIntervalSince(now) / 60).rounded(.up)))
-        return MeetingNotice(kind: "meeting-soon", severity: .action, title: "\(m.title) starts in \(minutes) min",
+        return MeetingNotice(kind: "meeting-soon", severity: minutes <= alertWithin ? .alert : .action, title: "\(m.title) starts in \(minutes) min",
                              body: soonBody(m), url: m.joinUrl, key: dueKey(m),
                              expires: m.start.addingTimeInterval(reminderTail))
     }
@@ -1550,6 +1553,8 @@ func selfTest() -> Int32 {
         eq(MeetingDiff.previewNotice("preview:soon:5", meetings: [], now: now)?.title, "Design review starts in 5 min",
            "a preview with no meeting left uses a sample")
         eq(MeetingDiff.previewNotice("preview:start", meetings: [], now: now)?.kind, "meeting-started", "the start preview")
+        eq(MeetingDiff.previewNotice("preview:soon:5", meetings: [], now: now)?.severity, .alert, "five minutes out is an alert")
+        eq(MeetingDiff.previewNotice("preview:soon:10", meetings: [], now: now)?.severity, .action, "ten minutes out is not")
         check(MeetingDiff.previewNotice("preview:soon", meetings: [], now: now) == nil, "a preview needs its minutes")
         check(MeetingDiff.previewNotice("preview:soon:600", meetings: [], now: now) == nil, "a preview stays within the hour")
         check(MeetingDiff.previewNotice("join", meetings: [], now: now) == nil, "other actions are not previews")
