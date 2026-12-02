@@ -194,6 +194,11 @@ class Manifest(unittest.TestCase):
         self.assertEqual(entry.get("placeholder"), "All")
         self.assertNotIn("default", entry)
 
+    # The program answers these ids (MeetingDiff.previewNotice, covered by its self-test).
+    def test_the_debug_menu_offers_the_reminder_previews(self):
+        self.assertEqual([e["id"] for e in self.manifest["debug"]],
+                         ["preview:soon:10", "preview:soon:5", "preview:start"])
+
     def test_its_tier_is_recorded_for_review(self):
         # Meetings reads the calendar, a hardware-class capability only
         # `trusted` may hold. The tier lives in the reviewer-owned

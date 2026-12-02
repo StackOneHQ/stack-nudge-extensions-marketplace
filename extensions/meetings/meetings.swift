@@ -309,7 +309,7 @@ enum MeetingDiff {
     }
 
     // The app's Debug menu asks for a reminder now (`preview:soon:<minutes>` or
-    // `preview:start`). It is the real notice for the next meeting left today,
+    // `preview:start`, the `debug` entries in the manifest). It is the real notice for the next meeting left today,
     // or a sample, moved to start that soon, under one key of its own.
     static let previewKey = "preview"
 
