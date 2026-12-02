@@ -305,6 +305,31 @@ enum MeetingDiff {
                              expires: m.start.addingTimeInterval(reminderTail))
     }
 
+    // The app's Debug menu asks for a reminder now (`preview:soon:<minutes>` or
+    // `preview:start`). It is the real notice for the next meeting left today,
+    // or a sample, moved to start that soon, under one key of its own.
+    static let previewKey = "preview"
+
+    static func previewNotice(_ action: String, meetings: [Meeting], now: Date) -> MeetingNotice? {
+        let parts = action.split(separator: ":").map(String.init)
+        guard parts.first == "preview", parts.count >= 2 else { return nil }
+        let minutes: Int
+        switch (parts[1], parts.count == 3 ? Int(parts[2]) : nil) {
+        case ("soon", let m?) where (1...60).contains(m): minutes = m
+        case ("start", nil) where parts.count == 2: minutes = 0
+        default: return nil
+        }
+        var m = todaysMeetings(meetings, now: now).first { $0.start > now }
+            ?? Meeting(id: previewKey, itemId: previewKey, title: "Design review", start: now, end: now,
+                       location: "", organizer: "", joinUrl: "", calendar: "")
+        let length = max(m.end.timeIntervalSince(m.start), 30 * 60)
+        m.start = now.addingTimeInterval(TimeInterval(minutes * 60))
+        m.end = m.start.addingTimeInterval(length)
+        let notice = minutes == 0 ? startNotice(m) : soonNotice(m, now: now)
+        return MeetingNotice(kind: notice.kind, severity: notice.severity, title: notice.title, body: notice.body,
+                             url: notice.url, key: previewKey, expires: now.addingTimeInterval(reminderTail))
+    }
+
     // Replaces the heads-up under the same key, so it is one row that escalates.
     static func startNotice(_ m: Meeting) -> MeetingNotice {
         MeetingNotice(kind: "meeting-started", severity: .alert, title: "\(m.title) is starting now",
@@ -1044,8 +1069,16 @@ final class Meetings: @unchecked Sendable {
     }
 
     // A key pressed on the tab: ⏎ on a meeting's row opens it, R reads the calendar again.
+    // A `preview:` action comes from the app's Debug menu.
     func press(id: String?, row: String?) {
         if id == "refresh" { return tick() }
+        if let id, let notice = MeetingDiff.previewNotice(id, meetings: snapshotNow, now: clock()) {
+            host.post(notice)
+            // Recorded with the others, so it is retracted when it expires.
+            state?.posted[notice.key] = notice.expires
+            saveState()
+            return
+        }
         guard id == "join" || id == "open", let row, let meeting = rows[row], let url = URL(string: meeting.link) else { return }
         host.open(url)
     }
@@ -1510,6 +1543,16 @@ func selfTest() -> Int32 {
         eq(n.title, "Standup starts in 10 min", "heads-up title")
         eq(n.severity, .action, "heads-up severity")
         eq(n.key, MeetingDiff.dueKey(meeting("a", in: 10)), "heads-up key")
+
+        let p10 = MeetingDiff.previewNotice("preview:soon:10", meetings: [meeting("a", in: 90)], now: now)
+        eq(p10?.title, "Standup starts in 10 min", "a preview is the next meeting's heads-up")
+        eq(p10?.key, "preview", "a preview has a key of its own")
+        eq(MeetingDiff.previewNotice("preview:soon:5", meetings: [], now: now)?.title, "Design review starts in 5 min",
+           "a preview with no meeting left uses a sample")
+        eq(MeetingDiff.previewNotice("preview:start", meetings: [], now: now)?.kind, "meeting-started", "the start preview")
+        check(MeetingDiff.previewNotice("preview:soon", meetings: [], now: now) == nil, "a preview needs its minutes")
+        check(MeetingDiff.previewNotice("preview:soon:600", meetings: [], now: now) == nil, "a preview stays within the hour")
+        check(MeetingDiff.previewNotice("join", meetings: [], now: now) == nil, "other actions are not previews")
 
         let wide = meeting("a", in: 14)
         check(MeetingDiff.due([wide], fired: [], lead: 600, now: now).isEmpty, "14 min is outside a 10 min lead")
