@@ -23,6 +23,9 @@ grant tiers above `view`, so `extensions/tiers.json` here decides them. Until th
 that reads it from here is the one everybody runs, stack-nudge's own releases carry a copy of
 this repo's latest index and packages, so older copies of the app keep getting updates too.
 
+To try an extension in stack-nudge before raising a pull request, package it into a folder and
+add that folder as a catalogue: see "Trying it in stack-nudge" in CONTRIBUTING.md.
+
 The extensions moved here from `extensions/` in StackOneHQ/stack-nudge with their history.
 References like `StackOneHQ/stack-nudge#245` in older commits are pull requests there.
 
