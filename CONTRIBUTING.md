@@ -61,8 +61,11 @@ again, and the browser offers the update (`⌘R` reloads it).
 
 This repo is stack-nudge's own catalogue, and it always keeps its ids, so a folder can't stand in
 for an extension that's already released from here. To try a change to one of those, give your
-copy another id while you try it, or copy its directory to `~/.stack-nudge/extensions/<id>`
-instead, which is also the way on a stack-nudge that can't read a folder yet.
+copy another id while you try it, or remove the installed one in stack-nudge first and then copy
+its directory to `~/.stack-nudge/extensions/<id>`, which is also the way on a stack-nudge that
+can't read a folder yet. Remove it first: stack-nudge records a tier per id, so a copy put over
+an installed extension runs at that extension's tier, unreviewed. Removed first, it starts at
+`view`.
 
 ## Changing an extension
 
