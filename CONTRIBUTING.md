@@ -36,7 +36,36 @@ service extension.
 4. Add what it reads and sends to PRIVACY.md.
 5. `pnpm check`.
 
-To try it in stack-nudge first, copy the directory to `~/.stack-nudge/extensions/<id>`.
+### Trying it in stack-nudge
+
+Package what you have and point stack-nudge at the output:
+
+```
+scripts/package-extensions.sh package
+```
+
+That writes `dist/extensions`, laid out the way a release is. Add the folder under **Settings →
+Extensions → Other catalogues** in stack-nudge, as a path starting with `/` or `~/`, or put it in
+`~/.stack-nudge/config`:
+
+```
+STACKNUDGE_EXTENSIONS_SOURCES=~/path/to/stack-nudge-extensions-marketplace/dist/extensions
+```
+
+Then install it from the browser, where it's labelled with the folder. It goes through the same
+checks a release does, checksum and package included, and runs from
+`~/.stack-nudge/extensions/<id>` like any other. A folder can only grant `view`. To try a
+`service` or `trusted` extension, also set `STACKNUDGE_EXTENSIONS_LOCAL_TIERS=true` and write its
+tier into `~/.stack-nudge/extensions/.tiers.json`. After a change, bump the version and package
+again, and the browser offers the update (`⌘R` reloads it).
+
+This repo is stack-nudge's own catalogue, and it always keeps its ids, so a folder can't stand in
+for an extension that's already released from here. To try a change to one of those, give your
+copy another id while you try it, or remove the installed one in stack-nudge first and then copy
+its directory to `~/.stack-nudge/extensions/<id>`, which is also the way on a stack-nudge that
+can't read a folder yet. Remove it first: stack-nudge records a tier per id, so a copy put over
+an installed extension runs at that extension's tier, unreviewed. Removed first, it starts at
+`view`.
 
 ## Changing an extension
 
