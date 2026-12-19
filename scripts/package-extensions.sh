@@ -237,7 +237,8 @@ except FileNotFoundError:
 tier = tiers.get(sys.argv[3], "view") if isinstance(tiers, dict) else "view"
 rank = {"view": 0, "service": 1, "trusted": 2}
 needs = {"event:idle": 1, "event:panel": 1, "feed": 1,
-         "signal:presence": 2, "event:session": 2, "event:nudge": 2, "bluetooth": 2}
+         "signal:presence": 2, "event:session": 2, "event:nudge": 2, "bluetooth": 2,
+         "calendar": 2}
 have = rank.get(tier, 0)
 if manifest.get("mode") == "service" and have < 1:
     print("mode \"service\" needs the service tier; tiers.json gives it %s" % tier)

@@ -12,8 +12,9 @@ Read `README.md` first for the layout and what stack-nudge reads from a release.
 - Any change to an extension directory, tests included, bumps `version` in its manifest. The
   host only offers an update when the version string changes.
 - What an extension newly reads or sends goes in PRIVACY.md in the same commit.
-- A service extension can't take key presses yet. Anything triggered from the tab means a view
-  extension.
+- A service extension takes key presses on its tab as `action` lines on stdin, resolved against
+  its latest `document` (stack-nudge's `docs/extensions.md`, under Actions). Nothing is sent
+  before it has sent a document of its own.
 - Extension tests are Python `unittest` beside the script and offline: no network, no browser,
   and never the real Keychain. Inject them: take paths and
   openers as arguments, as `derby` and `pylon` do.

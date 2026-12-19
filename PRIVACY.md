@@ -23,6 +23,25 @@ StackOne and covered by its own privacy policy. The endpoint can be changed in i
 must be `https`. It is read-only: what leaves your machine is the organisation name you typed,
 your IP address and a `stack-nudge` user agent. Nothing about your sessions or usage is sent.
 
+## meetings
+
+Reminders before meetings and a Today tab. It reads your calendars on this Mac through Apple's
+EventKit, after macOS has asked you for access: meeting titles, times, locations, organisers,
+join links and notes. All of it stays on the Mac, and the extension makes no network calls. With
+"Clear when joined" on, it also checks whether you are already in a meeting that has a Meet, Zoom
+or Teams link, from five minutes before the start until five minutes after. It reads the tab
+addresses of browsers that are already running (through `osascript`, after you grant Automation
+to each), the process list for Zoom's helper, and, if you have granted Screen Recording, Teams
+window titles. It compares them with the meeting's link, keeps none of them, and sends nothing.
+Opening a meeting from the Today tab hands its link, or its event in Calendar, to macOS.
+The Calendars setting lists the names and accounts of your calendars. They go to stack-nudge's
+Settings page on the Mac and nowhere else.
+
+It keeps the next seven days' snapshot in `state.json` in its own directory (title, times,
+location, organiser, link and calendar name of each meeting, but not notes), readable only by
+you, so a restart doesn't announce everything again. Banners show meeting titles and times, and so
+appear in Notification Center and, depending on your macOS settings, on the lock screen.
+
 ## pylon
 
 Customer issues in your Pylon workspace that are waiting on a response. Off until you set a Pylon
