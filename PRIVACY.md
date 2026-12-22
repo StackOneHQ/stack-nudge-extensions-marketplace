@@ -27,8 +27,8 @@ your IP address and a `stack-nudge` user agent. Nothing about your sessions or u
 
 Customer issues in your Pylon workspace that are waiting on a response. Off until you set a Pylon
 API token. When set, it asks `api.usepylon.com` (or `api.eu.usepylon.com`) for changes every 3
-minutes by default (1 to 60, in its settings), including while the tab is hidden, so it can post
-a banner before a first-response or follow-up SLA runs out. It sends the token, your IP address and a
+minutes by default (1 to 60, in its settings), including while the tab is hidden, so it can post a
+banner before a first-response or follow-up SLA runs out. It sends the token, your IP address and a
 `stack-nudge` user agent, and reads issues, their messages, accounts and users. The one thing it
 writes is when you mark an issue as spam (x twice on its row): that issue is tagged Spam and
 closed.

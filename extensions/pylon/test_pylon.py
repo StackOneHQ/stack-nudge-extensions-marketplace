@@ -296,6 +296,12 @@ class Escalation(unittest.TestCase):
         past = dict(chased, latest_customer_message_time=stamp(NOW + timedelta(minutes=25)))
         made = pylon.item_for(past, pylon.classify(past), NOW, {}, {}, (None, None))
         self.assertEqual(made["window"], pylon.FALLBACK_WINDOW)
+        # Saved windows ignore malformed values (including booleans).
+        key = pylon.ledger_key(made)
+        for bad in (True, False, -10, 0, "30m"):
+            made = pylon.item_for(chased, pylon.classify(chased), NOW, {}, {}, (None, None),
+                                  windows={key: bad})
+            self.assertEqual(made["window"], 30 * 60, bad)
 
 
 class Banners(unittest.TestCase):
@@ -1192,6 +1198,84 @@ class EndToEnd(unittest.TestCase):
         self.banners.clear()
         self.run_once(fake, env=env, now=NOW + timedelta(minutes=10))
         self.assertEqual(self.banners, [])
+
+    def test_reply_window_stays_anchored_when_a_customer_double_texts(self):
+        routes = workspace()
+        due = NOW + timedelta(minutes=30)
+        routes[("POST", "/issues/search")]["data"] = [
+            issue(8, account={"id": "acct-alex"}, state="waiting_on_you",
+                  first_response_time=stamp(NOW - timedelta(hours=1)),
+                  first_response_breach_time=None,
+                  latest_customer_message_time=stamp(NOW),
+                  latest_message_time=stamp(NOW),
+                  next_reply={"time": None, "breach_time": stamp(due)}),
+        ]
+        threads = {"issue-8": [message("Robin Vale", "<p>Any update?</p>", 0)]}
+        routes[("GET", "/issues/*/messages")] = lambda host, body, path: {
+            "data": threads.get(path.split("/")[2], []), "request_id": "r"}
+        fake = _FakePylon(routes)
+        self.run_once(fake)
+        self.assertEqual(self.banners, [])
+
+        # Customer chases again 20m in while Pylon keeps next_reply.breach_time
+        # fixed: the remembered 30m window keeps the bar at 2/3 (AMBER) instead
+        # of resetting to a 10m window, and the team ping still fires at 5m left.
+        routes[("POST", "/issues/search")]["data"][0]["latest_customer_message_time"] = stamp(
+            NOW + timedelta(minutes=20))
+        routes[("POST", "/issues/search")]["data"][0]["latest_message_time"] = stamp(
+            NOW + timedelta(minutes=20))
+        threads["issue-8"].append(message("Robin Vale", "<p>Following up again?</p>", -20))
+        _, doc = self.run_once(fake, now=NOW + timedelta(minutes=20))
+        self.assertEqual(doc["rows"][0]["track"], {"fill": round(2 / 3, 4), "tint": pylon.AMBER})
+        self.assertEqual(self.banners, [])
+
+        _, doc = self.run_once(fake, now=NOW + timedelta(minutes=25))
+        self.assertEqual([b[0] for b in self.banners], ["Pylon #8 · reply · 5m left"])
+
+        # A later chase with a new breach_time starts a fresh window and drops the old one.
+        new_due = NOW + timedelta(hours=3)
+        routes[("POST", "/issues/search")]["data"][0]["latest_customer_message_time"] = stamp(
+            NOW + timedelta(hours=2))
+        routes[("POST", "/issues/search")]["data"][0]["latest_message_time"] = stamp(
+            NOW + timedelta(hours=2))
+        routes[("POST", "/issues/search")]["data"][0]["next_reply"] = {
+            "time": None, "breach_time": stamp(new_due)}
+        _, doc = self.run_once(fake, now=NOW + timedelta(hours=2, minutes=15))
+        self.assertEqual(doc["rows"][0]["track"], {"fill": 0.25, "tint": pylon.BLUE})
+        with open(pylon._state_path) as handle:
+            saved_windows = json.load(handle)["windows"]
+        self.assertEqual(saved_windows,
+                         {"issue-8:reply:%s" % stamp(new_due): 3600.0})
+
+    def test_an_uncached_reply_crossing_a_stage_between_syncs_checks_for_sign_off(self):
+        routes = workspace()
+        due = NOW + timedelta(minutes=5, seconds=30)
+        routes[("POST", "/issues/search")]["data"] = [
+            issue(8, account={"id": "acct-alex"}, state="waiting_on_you",
+                  first_response_time=stamp(NOW - timedelta(hours=1)),
+                  first_response_breach_time=None,
+                  latest_customer_message_time=stamp(NOW - timedelta(minutes=24, seconds=30)),
+                  latest_message_time=stamp(NOW - timedelta(minutes=24, seconds=30)),
+                  next_reply={"time": None, "breach_time": stamp(due)}),
+        ]
+        threads = {"issue-8": [message("Dana", "<p>Thanks, all sorted!</p>", 24)]}
+        routes[("GET", "/issues/*/messages")] = lambda host, body, path: {
+            "data": threads.get(path.split("/")[2], []), "request_id": "r"}
+        fake = _FakePylon(routes)
+        # First sync didn't fetch this preview (e.g. cap reached), and Alex's
+        # reply isn't at the 5m team stage yet.
+        with mock.patch.object(pylon, "PREVIEWS_PER_POLL", 0):
+            self.run_once(fake)
+        self.assertEqual(self.banners, [])
+        self.assertEqual(message_calls(fake), [])
+        # 30s later (< FRESH_FOR_BANNER, so no full sync), it crosses 5m left:
+        # the missing preview is fetched before bannering, suppressing the sign-off.
+        fake.requests.clear()
+        _, doc = self.run_once(fake, now=NOW + timedelta(seconds=30))
+        self.assertEqual(message_calls(fake), ["issue-8"])
+        self.assertEqual(self.banners, [])
+        self.assertEqual((doc["rows"][0]["value"], doc["rows"][0]["track"]["tint"]),
+                         ("close?", pylon.GREY))
 
     def test_a_quiet_ticket_with_engineering_shows_and_pings_nobody(self):
         routes = workspace()
