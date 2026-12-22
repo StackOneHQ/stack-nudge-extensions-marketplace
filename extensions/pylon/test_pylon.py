@@ -89,14 +89,16 @@ def item(left_minutes=30, mine=True, unowned=False, number=1, snoozed=False, kin
     }
 
 
-def timeline(mine, unowned=False, sla_minutes=30):
+def timeline(mine, unowned=False, sla_minutes=30, kind="first"):
     """Poll once a minute from the moment an issue arrives on an SLA of this
     length; return {minute: stage} for every banner this person gets."""
     ledger, heard = {}, {}
+    due = NOW + timedelta(minutes=sla_minutes)
     for minute in range(0, sla_minutes + 10):
-        banners, ledger = pylon.plan_banners(
-            [item(left_minutes=sla_minutes - minute, mine=mine, unowned=unowned,
-                  window_minutes=sla_minutes)], ledger)
+        row = item(left_minutes=sla_minutes - minute, mine=mine, unowned=unowned,
+                   kind=kind, window_minutes=sla_minutes)
+        row["due"] = due
+        banners, ledger = pylon.plan_banners([row], ledger)
         for stage, _ in banners:
             heard[minute] = stage
     return heard
@@ -240,10 +242,60 @@ class Escalation(unittest.TestCase):
     def test_tickets_with_engineering_never_banner(self):
         banners, ledger = pylon.plan_banners([item(left_minutes=None, kind="eng")], {})
         self.assertEqual((banners, ledger), ([], {}))
-
-    def test_replies_owed_never_banner(self):
-        banners, ledger = pylon.plan_banners([item(left_minutes=-5, kind="reply")], {})
+        # Even when a customer chases while it's with engineering, it stays
+        # silent until the state is updated.
+        banners, ledger = pylon.plan_banners([item(left_minutes=-5, kind="eng")], {})
         self.assertEqual((banners, ledger), ([], {}))
+
+    def test_follow_up_replies_follow_the_same_escalation_schedule(self):
+        self.assertEqual(timeline(mine=True, kind="reply"),
+                         {0: 1, 10: 2, 20: 3, 25: 4, 30: 5})
+        self.assertEqual(timeline(mine=False, kind="reply"), {25: 4, 30: 5})
+        self.assertEqual(timeline(mine=False, unowned=True, kind="reply"),
+                         {0: 1, 10: 2, 20: 3, 25: 4, 30: 5})
+
+    def test_a_new_chase_on_the_same_issue_resets_the_banner_ledger(self):
+        # First chase breaches (stage 5).
+        chase1 = item(left_minutes=-2, kind="reply")
+        banners, ledger = pylon.plan_banners([chase1], {})
+        self.assertEqual([stage for stage, _ in banners], [5])
+        # Customer chases again later with a new deadline: starts fresh at stage 1.
+        chase2 = item(left_minutes=30, kind="reply")
+        banners, ledger = pylon.plan_banners([chase2], ledger)
+        self.assertEqual([stage for stage, _ in banners], [1])
+        # First response answered and customer chases before next sync: also fresh.
+        _, first_ledger = pylon.plan_banners([item(left_minutes=5, kind="first")], {})
+        banners, _ = pylon.plan_banners([item(left_minutes=30, kind="reply")], first_ledger)
+        self.assertEqual([stage for stage, _ in banners], [1])
+
+    def test_signed_off_replies_never_banner_until_the_customer_asks_again(self):
+        closing = dict(item(left_minutes=4, kind="reply"), preview={
+            "who": "Dana", "at": stamp(NOW), "text": "Thanks!", "note": False, "customer": True})
+        banners, ledger = pylon.plan_banners([closing], {})
+        self.assertEqual((banners, ledger), ([], {}))
+        # Customer follows up with a real question on the same deadline: alerts once.
+        question = dict(item(left_minutes=4, kind="reply"), preview={
+            "who": "Dana", "at": stamp(NOW), "text": "Actually, one more error?",
+            "note": False, "customer": True})
+        banners, _ = pylon.plan_banners([question], ledger)
+        self.assertEqual([stage for stage, _ in banners], [4])
+
+    def test_reply_window_uses_latest_customer_message_time_over_internal_notes(self):
+        chased = issue(
+            state="waiting_on_you",
+            first_response_time=stamp(NOW - timedelta(hours=2)),
+            first_response_breach_time=None,
+            latest_customer_message_time=stamp(NOW - timedelta(minutes=10)),
+            latest_message_time=stamp(NOW - timedelta(minutes=1)),  # internal note
+            next_reply={"time": None, "breach_time": stamp(NOW + timedelta(minutes=20))},
+        )
+        made = pylon.item_for(chased, pylon.classify(chased), NOW, {}, {}, (None, None))
+        self.assertEqual(made["window"], 30 * 60)
+        # If latest_customer_message_time is after breach (double-text after breach),
+        # fall back to FALLBACK_WINDOW.
+        past = dict(chased, latest_customer_message_time=stamp(NOW + timedelta(minutes=25)))
+        made = pylon.item_for(past, pylon.classify(past), NOW, {}, {}, (None, None))
+        self.assertEqual(made["window"], pylon.FALLBACK_WINDOW)
 
 
 class Banners(unittest.TestCase):
@@ -316,14 +368,24 @@ class Banners(unittest.TestCase):
         title, subtitle, _, _ = pylon.banner_text(5, item(left_minutes=0, mine=False))
         self.assertEqual(title, "Pylon #1 · first response missed")
         self.assertEqual(subtitle, "Acme · Alex")
+        title, subtitle, _, _ = pylon.banner_text(2, item(left_minutes=20, kind="reply"))
+        self.assertEqual(title, "Pylon #1 · reply · 20m left")
+        self.assertEqual(subtitle, "Acme · yours")
+        title, _, _, _ = pylon.banner_text(5, item(left_minutes=0, kind="reply", mine=False))
+        self.assertEqual(title, "Pylon #1 · reply missed")
 
     def test_more_than_three_collapse_into_one_summary(self):
         sent = []
         with mock.patch.object(pylon, "_notifier", lambda *a: sent.append(a)):
             pylon.send_banners([(1, item(number=n)) for n in range(5)])
-        self.assertEqual(len(sent), 1)
+            pylon.send_banners([(1, item(number=n, kind="reply")) for n in range(4)])
+            pylon.send_banners([(1, item(number=1)), (1, item(number=2, kind="reply")),
+                                (1, item(number=3)), (1, item(number=4, kind="reply"))])
+        self.assertEqual(len(sent), 3)
         self.assertEqual(sent[0][0], "Pylon · 5 issues need a first response")
         self.assertEqual(sent[0][1], "5 yours")
+        self.assertEqual(sent[1][0], "Pylon · 4 issues need a reply")
+        self.assertEqual(sent[2][0], "Pylon · 4 issues need a response")
 
     def test_only_pylon_links_are_opened(self):
         self.assertTrue(pylon.is_pylon_link("https://app.usepylon.com/issues?issueNumber=1"))
@@ -334,27 +396,38 @@ class Banners(unittest.TestCase):
 
 class Rows(unittest.TestCase):
 
-    def test_live_soonest_first_then_most_recently_missed_then_replies(self):
+    def test_live_slas_sort_soonest_first_across_first_and_reply_then_missed_then_closes(self):
+        closing = dict(item(number=6, left_minutes=2, kind="reply"), preview={
+            "who": "Dana", "at": stamp(NOW), "text": "Thanks!", "note": False, "customer": True})
         items = [
             item(number=1, left_minutes=25),
             item(number=2, left_minutes=-120),
             item(number=3, left_minutes=5),
             item(number=4, left_minutes=-10),
-            item(number=5, left_minutes=60, kind="reply"),
+            item(number=5, left_minutes=3, kind="reply"),
+            item(number=7, left_minutes=-30, kind="reply"),
+            closing,
         ]
         rows = pylon.document(items, NOW, False, True)["rows"]
+        # Live SLAs (reply 3m, first 5m, first 25m), then missed (first -10m,
+        # reply -30m, first -120m), then close? sign-off below real work.
         self.assertEqual([r["id"] for r in rows],
-                         ["issue-3", "issue-1", "issue-4", "issue-2", "issue-5"])
+                         ["issue-5", "issue-3", "issue-1", "issue-4", "issue-7", "issue-2", "issue-6"])
 
     def test_each_kind_has_its_own_bar_colour(self):
         rows = {r["id"]: r for r in pylon.document(
             [item(number=1, left_minutes=20),
-             item(number=2, kind="reply", left_minutes=30, window_minutes=120),
+             item(number=2, kind="reply", left_minutes=60, window_minutes=120),
+             item(number=4, kind="reply", left_minutes=30, window_minutes=120),
+             item(number=5, kind="reply", left_minutes=-5, window_minutes=30),
              item(number=3, kind="eng", left_minutes=None, quiet_minutes=5 * 24 * 60)],
             NOW, False, "ok")["rows"]}
         self.assertEqual(rows["issue-1"]["track"]["tint"], pylon.GREEN)
-        # A reply's bar fills toward its deadline, like a first response's.
-        self.assertEqual(rows["issue-2"]["track"], {"fill": 0.75, "tint": pylon.BLUE})
+        # A reply's bar fills toward its deadline: blue, then amber at <= 1/3, then red.
+        self.assertEqual(rows["issue-2"]["track"], {"fill": 0.5, "tint": pylon.BLUE})
+        self.assertEqual(rows["issue-4"]["track"], {"fill": 0.75, "tint": pylon.AMBER})
+        self.assertEqual(rows["issue-5"]["track"], {"fill": 1.0, "tint": pylon.RED})
+        self.assertEqual(rows["issue-5"]["value"], "overdue 5m")
         # Engineering's is solid: there's no deadline of ours to run down.
         self.assertEqual(rows["issue-3"]["track"], {"fill": 1.0, "tint": pylon.PURPLE})
         self.assertEqual(rows["issue-3"]["value"], "quiet 5d")
@@ -412,14 +485,23 @@ class Rows(unittest.TestCase):
         self.assertEqual([r["id"] for r in rows], ["issue-4", "issue-1", "issue-3"])
 
     def test_the_badge_says_the_worst_thing_that_is_yours(self):
-        def badge(items):
-            return pylon.document(items, NOW, False, True)["header"]["badge"]
-        self.assertEqual(badge([]), {"text": "CLEAR", "tone": "success"})
-        self.assertEqual(badge([item(left_minutes=25)]), {"text": "1 DUE", "tone": "warning"})
-        self.assertEqual(badge([item(left_minutes=8)]), {"text": "1 DUE", "tone": "danger"})
-        self.assertEqual(badge([item(left_minutes=-1)]), {"text": "1 LATE", "tone": "danger"})
+        def header(items):
+            return pylon.document(items, NOW, False, True)["header"]
+        self.assertEqual(header([])["badge"], {"text": "CLEAR", "tone": "success"})
+        self.assertEqual(header([item(left_minutes=25)])["badge"], {"text": "1 DUE", "tone": "warning"})
+        self.assertEqual(header([item(left_minutes=8)])["badge"], {"text": "1 DUE", "tone": "danger"})
+        self.assertEqual(header([item(left_minutes=-1)])["badge"], {"text": "1 LATE", "tone": "danger"})
+        # Follow-up replies count in DUE/LATE and the trailing countdown too.
+        reply_due = header([item(kind="reply", left_minutes=25)])
+        self.assertEqual(reply_due["badge"], {"text": "1 DUE", "tone": "warning"})
+        self.assertEqual(reply_due["trailing"], "25m")
+        self.assertEqual(header([item(kind="reply", left_minutes=8)])["badge"],
+                         {"text": "1 DUE", "tone": "danger"})
+        self.assertEqual(header([item(kind="reply", left_minutes=-1)])["badge"],
+                         {"text": "1 LATE", "tone": "danger"})
         # Somebody else's late issue isn't yours to be red about.
-        self.assertEqual(badge([item(left_minutes=-1, mine=False)])["text"], "CLEAR")
+        self.assertEqual(header([item(left_minutes=-1, mine=False)])["badge"]["text"], "CLEAR")
+        self.assertEqual(header([item(kind="reply", left_minutes=-1, mine=False)])["badge"]["text"], "CLEAR")
 
     def test_not_knowing_who_you_are_is_said_out_loud(self):
         self.assertIn("set your email", pylon.document([], NOW, False, "unset")["header"]["title"])
@@ -465,13 +547,15 @@ class Rows(unittest.TestCase):
     def test_a_close_is_grey_sorts_below_the_work_and_isnt_owed(self):
         closing = dict(item(number=1, kind="reply", left_minutes=30), preview={
             "who": "Dana", "at": stamp(NOW), "text": "Thanks!", "note": False, "customer": True})
-        owed = item(number=2, kind="reply", left_minutes=90)
+        owed = item(number=2, kind="reply", left_minutes=90, window_minutes=120)
         doc = pylon.document([closing, owed], NOW, False, "ok")
         rows = {r["id"]: r for r in doc["rows"]}
         self.assertEqual((rows["issue-1"]["value"], rows["issue-1"]["track"]["tint"]),
                          ("close?", pylon.GREY))
         self.assertEqual([r["id"] for r in doc["rows"]], ["issue-2", "issue-1"])
-        self.assertEqual(doc["header"]["badge"]["text"], "1 OWED")
+        self.assertEqual(doc["header"]["badge"], {"text": "1 DUE", "tone": "warning"})
+        self.assertEqual(pylon.document([closing], NOW, False, "ok")["header"]["badge"],
+                         {"text": "CLEAR", "tone": "success"})
 
     def test_a_preview_says_whether_the_customer_sent_it(self):
         users = {ALEX: {"name": "Alex Rivera", "email": "alex@example.com"}}
@@ -1046,6 +1130,68 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_blocked_read_cannot_outlast_the_host(self):
         self.assertLess(pylon.TOTAL_BUDGET + pylon.MAX_PER_REQUEST, pylon.HOST_TIMEOUT)
+
+    def test_a_follow_up_chase_banners_and_a_sign_off_does_not(self):
+        routes = workspace()
+        routes[("POST", "/issues/search")]["data"] = [
+            issue(8, account={"id": "acct-mine"}, state="waiting_on_you",
+                  first_response_time=stamp(NOW - timedelta(hours=1)),
+                  first_response_breach_time=None,
+                  latest_customer_message_time=stamp(NOW - timedelta(minutes=27)),
+                  latest_message_time=stamp(NOW - timedelta(minutes=27)),
+                  next_reply={"time": None, "breach_time": stamp(NOW + timedelta(minutes=3))}),
+            issue(9, account={"id": "acct-mine"}, state="waiting_on_you",
+                  first_response_time=stamp(NOW - timedelta(hours=1)),
+                  first_response_breach_time=None,
+                  latest_customer_message_time=stamp(NOW),
+                  latest_message_time=stamp(NOW),
+                  next_reply={"time": None, "breach_time": stamp(NOW + timedelta(minutes=30))}),
+        ]
+        threads = {
+            "issue-8": [message("Robin Vale", "<p>Any update on the export?</p>", 27)],
+            "issue-9": [message("Dana", "<p>Thanks, sounds good!</p>", 0)],
+        }
+        routes[("GET", "/issues/*/messages")] = lambda host, body, path: {
+            "data": threads.get(path.split("/")[2], []), "request_id": "r"}
+        fake = _FakePylon(routes)
+        status, doc = self.run_once(fake)
+        self.assertEqual(status, 0)
+        # Issue 8 banners as an urgent reply; issue 9's sign-off is fetched
+        # before posting and suppressed.
+        self.assertEqual([b[0] for b in self.banners], ["Pylon #8 · reply · 3m left"])
+        self.assertEqual([r["id"] for r in doc["rows"]], ["issue-8", "issue-9"])
+        self.assertEqual(doc["rows"][0]["track"]["tint"], pylon.AMBER)
+        self.assertEqual((doc["rows"][1]["value"], doc["rows"][1]["track"]["tint"]),
+                         ("close?", pylon.GREY))
+        self.assertEqual(doc["header"]["badge"], {"text": "1 DUE", "tone": "danger"})
+        self.assertEqual(doc["header"]["trailing"], "3m")
+        # Each thread was fetched only once in the poll.
+        self.assertEqual(sorted(message_calls(fake)), ["issue-8", "issue-9"])
+
+    def test_a_chase_followed_by_a_sign_off_before_the_next_reminder_stays_quiet(self):
+        env = dict(self.env, **{pylon.SYNC_KEY: "60"})
+        routes = workspace()
+        routes[("POST", "/issues/search")]["data"] = [
+            issue(8, account={"id": "acct-mine"}, state="waiting_on_you",
+                  first_response_time=stamp(NOW - timedelta(hours=1)),
+                  first_response_breach_time=None,
+                  latest_customer_message_time=stamp(NOW),
+                  latest_message_time=stamp(NOW),
+                  next_reply={"time": None, "breach_time": stamp(NOW + timedelta(minutes=30))}),
+        ]
+        threads = {"issue-8": [message("Robin Vale", "<p>Any update?</p>", 0)]}
+        routes[("GET", "/issues/*/messages")] = lambda host, body, path: {
+            "data": threads.get(path.split("/")[2], []), "request_id": "r"}
+        fake = _FakePylon(routes)
+        self.run_once(fake, env=env)
+        self.assertEqual([b[0] for b in self.banners], ["Pylon #8 · reply · 30m left"])
+        # Customer signs off before the 10-minute reminder.
+        routes[("POST", "/issues/search")]["data"][0]["latest_message_time"] = stamp(
+            NOW + timedelta(minutes=5))
+        threads["issue-8"].append(message("Robin Vale", "<p>All good now, thanks!</p>", -5))
+        self.banners.clear()
+        self.run_once(fake, env=env, now=NOW + timedelta(minutes=10))
+        self.assertEqual(self.banners, [])
 
     def test_a_quiet_ticket_with_engineering_shows_and_pings_nobody(self):
         routes = workspace()

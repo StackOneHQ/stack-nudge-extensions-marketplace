@@ -7,15 +7,18 @@ a row an extension can colour.
 - **First response** (green, then amber, then red): an issue Pylon is running a
   first-response SLA on that nobody has answered yet. Its bar fills as the SLA
   runs down.
-- **Reply owed** (blue): an issue we have answered before where Pylon's
-  next-reply SLA is running, because the customer has written since.
+- **Reply owed** (blue, then amber, then red): an issue we have answered before
+  where Pylon's next-reply SLA is running, because the customer has written or
+  chased since. Its bar fills and alerts on the same escalation schedule as a
+  first response, and live/missed SLAs sort together at the top as their
+  deadlines approach.
 - **With engineering** (solid purple): an issue in an engineering state. It's
-  shown whether or not an SLA is running, and never reminded about, because
-  the next move is engineering's.
+  shown whether or not an SLA is running, and stays silent (never reminded
+  about) until its state is updated, because the next move is engineering's.
 
 A reply owed or an engineering ticket whose last word is the customer signing
 off ("thanks", "sounds good") turns grey and reads "close?": still listed, but
-below the real work and left out of the badge's count.
+below the real work, left out of the badge's count, and never reminded about.
 
 Each row's footnote is the latest message on the issue — who, how long ago,
 and its first line — so the list says what's going on without opening
@@ -51,12 +54,14 @@ that fires while you are looking at something else:
     breached           everyone
 
 The SLA is each issue's own window as Pylon sets it, from opening to its
-first-response deadline. On a 30-minute SLA that is "instantly, then 10, 20
-and 25 minutes in", the escalation this was built for. An issue with no owner
-is "ours": it goes to everyone at every stage, because its owner is then the
-whole team. So does one whose owner's Pylon status is out of office. Out of hours, Pylon pushes the deadline to the next business
-morning, so the window is long and its reminders are spread across it; a
-laptop that slept through some gets one banner for the latest, not one each.
+first-response deadline or from the customer's message to its next-reply
+deadline. On a 30-minute SLA that is "instantly, then 10, 20 and 25 minutes
+in", the escalation this was built for. An issue with no owner is "ours": it
+goes to everyone at every stage, because its owner is then the whole team. So
+does one whose owner's Pylon status is out of office. Out of hours, Pylon
+pushes the deadline to the next business morning, so the window is long and its
+reminders are spread across it; a laptop that slept through some gets one
+banner for the latest, not one each.
 
 Spam is marked from the tab: x on a row, then x again on it within
 SPAM_CONFIRM_SECONDS, tags the issue Spam and closes it. That is the only
@@ -86,7 +91,8 @@ DEFAULT_SYNC_MINUTES = 3
 # and open it. Never the body, which is the customer's whole first message.
 SNAPSHOT_FIELDS = ("id", "number", "title", "link", "state", "source", "account", "created_at",
                    "assignee", "first_response_time", "first_response_breach_time",
-                   "next_reply", "latest_message_time", "snoozed_until_time")
+                   "next_reply", "latest_message_time", "latest_customer_message_time",
+                   "snoozed_until_time")
 
 # US first. A token minted in the EU region is refused there with
 # `wrong_region_token`; the region that answers is remembered in the state file.
@@ -175,11 +181,12 @@ USERS_TTL = 3600
 ACCOUNTS_TTL = 6 * 3600
 
 # (share of the SLA window still left, who hears about it), first to last.
-# The window is each issue's own, as Pylon sets it: from when the issue was
-# opened to its first-response deadline. Pylon's API exposes the deadline but
-# not the SLA's length, so this is the only length there is to go on — and
-# nothing here assumes one. On a 30-minute SLA these land at 30, 20, 10 and 5
-# minutes left and at breach; on a 4-hour one, at 4h, 2h40, 1h20 and 40m.
+# The window is each issue's own, as Pylon sets it: from opening to the
+# first-response deadline, or from the customer's message to the next-reply
+# deadline. Pylon's API exposes the deadline but not the SLA's length, so this
+# is the only length there is to go on — and nothing here assumes one. On a
+# 30-minute SLA these land at 30, 20, 10 and 5 minutes left and at breach; on a
+# 4-hour one, at 4h, 2h40, 1h20 and 40m.
 STAGES = [
     (1.0, "owner"),
     (2 / 3, "owner"),
@@ -199,8 +206,9 @@ SILENT_AFTER_BREACH = 60 * 60
 MAX_BANNERS = 3
 
 # The bar is the one thing on a row an extension can colour, so it carries the
-# category: green to amber to red for a first response as its deadline nears,
-# blue for a reply owed, purple for a ticket with engineering.
+# category: green to amber to red for a first response and blue to amber to red
+# for a follow-up reply as their deadlines near, purple for a ticket with
+# engineering.
 GREEN, AMBER, RED = "#7FD1B9", "#E8A87C", "#E5534B"
 BLUE, PURPLE = "#6FA8DC", "#A78BDB"
 # A "close?": still listed, but the customer has said they're done.
@@ -343,11 +351,23 @@ def last_team_stage(crossed):
     return max([s for s in range(1, crossed + 1) if STAGES[s - 1][1] == "team"] or [0])
 
 
+def ledger_key(item):
+    """Identity for the banner ledger. A first response happens once per issue
+    so its bare id is enough (and keeps existing ledgers across upgrades); a
+    follow-up reply can happen on every customer chase, so its deadline is part
+    of the key and a new chase starts fresh."""
+    if item["kind"] == "reply" and item.get("due"):
+        due = item["due"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return "%s:reply:%s" % (item["id"], due)
+    return item["id"]
+
+
 def plan_banners(items, ledger, know_me=True):
     """(banners to send, the ledger to keep).
 
-    The ledger maps issue id -> the highest stage already dealt with, and only
-    holds issues still waiting on a first response, so it can't grow.
+    The ledger maps each active SLA's ledger_key -> the highest stage already
+    dealt with, and only holds issues still waiting on a first response or
+    follow-up reply, so it can't grow.
 
     Two things don't use a stage up. A snoozed issue, because it was parked on
     purpose and should catch up when it comes back rather than having been
@@ -355,20 +375,28 @@ def plan_banners(items, ledger, know_me=True):
     issue then looks like somebody else's, and recording those stages as dealt
     with lost the owner's reminders for good. Either way, catching up is one
     banner for the most severe stage, not one per stage missed.
+
+    A "close?" sign-off on a reply owed is skipped so "thanks!" doesn't ping,
+    and tickets with engineering stay silent until their state is updated.
     """
     banners, kept = [], {}
     for item in items:
-        if item["kind"] != "first":
+        if item["kind"] not in ("first", "reply"):
+            continue
+        key = ledger_key(item)
+        previous = ledger.get(key)
+        previous = previous if isinstance(previous, int) else None
+        if signed_off(item):
+            if previous is not None:
+                kept[key] = previous
             continue
         crossed = stage_for(item["left"], item["window"])
-        previous = ledger.get(item["id"])
-        previous = previous if isinstance(previous, int) else None
         if item["snoozed"]:
-            kept[item["id"]] = previous or 0
+            kept[key] = previous or 0
             continue
         owner = item["mine"] or item["unowned"]
         dealt = crossed if (know_me or owner) else last_team_stage(crossed)
-        kept[item["id"]] = max(dealt, previous or 0)
+        kept[key] = max(dealt, previous or 0)
         if previous is None and item["left"] < -SILENT_AFTER_BREACH:
             continue
         stage = due_banner(previous or 0, crossed, owner)
@@ -380,15 +408,18 @@ def plan_banners(items, ledger, know_me=True):
 # --- Rows -------------------------------------------------------------------
 
 def sort_key(item):
-    """Live SLAs soonest first, then the most recently missed, then replies
-    owed in due order, then tickets with engineering: any with a reply due
-    first, then the longest quiet, since those are the ones to chase."""
+    """Live SLAs (first responses and follow-up replies) soonest first, then
+    the most recently missed, then "close?" sign-offs, then tickets with
+    engineering: any with a reply due first, then the longest quiet, since
+    those are the ones to chase."""
     if item["kind"] == "first":
         return (0, item["left"]) if item["left"] > 0 else (1, -item["left"])
     # A "close?" sorts below the real work in its group.
     closing = 1 if signed_off(item) else 0
     if item["kind"] == "reply":
-        return (2, closing, item["left"])
+        if closing:
+            return (2, item["left"])
+        return (0, item["left"]) if item["left"] > 0 else (1, -item["left"])
     latest = parse_time(item["latest"])
     return (3, closing, item["left"] if item["due"] else float("inf"),
             latest.timestamp() if latest else 0)
@@ -438,16 +469,16 @@ def row_for(item, now, armed=False):
         if item["engineering"]:
             notes.append("with engineering")
     elif item["kind"] == "reply":
-        due = item["due"]
-        if due > now:
-            row["value"] = "due %s" % short_duration((due - now).total_seconds())
-            fill = 1 - (due - now).total_seconds() / item["window"]
-            notes = ["reply due %s" % clock(due, now)]
+        left = item["left"]
+        if left > 0:
+            row["value"] = "due %s" % short_duration(left)
+            fill = 1 - left / item["window"]
+            tint = BLUE if left > item["window"] / 3 else AMBER
+            notes = ["reply due %s" % clock(item["due"], now)]
         else:
-            row["value"] = "overdue %s" % short_duration((now - due).total_seconds())
-            fill = 1.0
+            row["value"] = "overdue %s" % short_duration(-left)
+            fill, tint = 1.0, RED
             notes = ["reply overdue"]
-        tint = BLUE
         if signed_off(item):
             row["value"], tint = "close?", GREY
     else:
@@ -501,16 +532,14 @@ def said(preview, now):
 
 def header_for(items, mine_only, identity="ok", notes=()):
     ours = [i for i in items if i["mine"] or i["unowned"]]
-    live = [i for i in ours if i["kind"] == "first" and i["left"] > 0]
-    late = [i for i in ours if i["kind"] == "first" and i["left"] <= 0]
-    owed = [i for i in ours if i["kind"] == "reply" and not signed_off(i)]
+    sla = [i for i in ours if i["kind"] == "first" or (i["kind"] == "reply" and not signed_off(i))]
+    live = [i for i in sla if i["left"] > 0]
+    late = [i for i in sla if i["left"] <= 0]
     if late:
         badge = {"text": "%d LATE" % len(late), "tone": "danger"}
     elif live:
         urgent = any(i["left"] <= i["window"] / 3 for i in live)
         badge = {"text": "%d DUE" % len(live), "tone": "danger" if urgent else "warning"}
-    elif owed:
-        badge = {"text": "%d OWED" % len(owed), "tone": "neutral"}
     else:
         badge = {"text": "CLEAR", "tone": "success"}
 
@@ -616,7 +645,12 @@ _launcher = _open_url
 
 def banner_text(stage, item):
     number = "#%s" % item["number"] if item["number"] is not None else "Issue"
-    if stage == len(STAGES):
+    if item["kind"] == "reply":
+        if stage == len(STAGES):
+            title = "Pylon %s · reply missed" % number
+        else:
+            title = "Pylon %s · reply · %s left" % (number, short_duration(item["left"]))
+    elif stage == len(STAGES):
         title = "Pylon %s · first response missed" % number
     else:
         title = "Pylon %s · %s left" % (number, short_duration(item["left"]))
@@ -628,7 +662,14 @@ def send_banners(banners):
     if len(banners) > MAX_BANNERS:
         mine = sum(1 for _, item in banners if item["mine"] or item["unowned"])
         worst = max(stage for stage, _ in banners)
-        _notifier("Pylon · %d issues need a first response" % len(banners),
+        kinds = {item["kind"] for _, item in banners}
+        if kinds == {"first"}:
+            needed = "a first response"
+        elif kinds == {"reply"}:
+            needed = "a reply"
+        else:
+            needed = "a response"
+        _notifier("Pylon · %d issues need %s" % (len(banners), needed),
                   "%d yours" % mine if mine else "the team's",
                   "Open the Pylon tab to see them.",
                   SOUNDS.get(worst, "Ping"))
@@ -961,25 +1002,27 @@ def preview_of(messages, users):
     }
 
 
-def attach_previews(api, state, items, shown, users, fetch=True):
+def attach_previews(api, state, items, shown, users, fetch=True, limit=None):
     """Give each item its thread's latest message, fetching for shown rows
     that lack one when `fetch` (a sync) allows.
 
-    Best effort: a preview that can't be fetched leaves the row's ordinary
-    footnote, and never costs the poll. A cached preview whose thread has moved
-    on is dropped rather than shown — a stale "customer said X" next to an
-    issue that has since been answered is worse than no preview. Kept for every
-    item, not just shown ones, so toggling "mine" doesn't throw them away."""
+    Returns (fetched_count, rate_limited). Best effort: a preview that can't be
+    fetched leaves the row's ordinary footnote, and never costs the poll. A
+    cached preview whose thread has moved on is dropped rather than shown — a
+    stale "customer said X" next to an issue that has since been answered is
+    worse than no preview. Kept for every item, not just shown ones, so
+    toggling "mine" doesn't throw them away."""
     cache = _dict(state.get("previews"))
     latest = {i["id"]: i["latest"] for i in items}
     kept = {key: entry for key, entry in cache.items()
             if isinstance(entry, dict) and key in latest and entry.get("latest") == latest[key]
             and entry.get("v") == PREVIEW_VERSION}
-    fetched, stop = 0, not fetch
+    cap = PREVIEWS_PER_POLL if limit is None else limit
+    fetched, stop, limited = 0, not fetch, False
     for item in shown:
         if item["id"] in kept:
             continue
-        if (not stop and fetched < PREVIEWS_PER_POLL
+        if (not stop and fetched < cap
                 and api.deadline - time.monotonic() > PREVIEW_RESERVE):
             fetched += 1
             try:
@@ -987,7 +1030,7 @@ def attach_previews(api, state, items, shown, users, fetch=True):
                 preview = preview_of(messages, users)
             except Transient:
                 # Slow or rate limited: the next poll carries on from here.
-                stop = True
+                stop, limited = True, True
                 continue
             except (urllib.error.HTTPError, Unauthorised, WrongRegion,
                     ValueError, TypeError, AttributeError):
@@ -1003,6 +1046,7 @@ def attach_previews(api, state, items, shown, users, fetch=True):
         entry = kept.get(item["id"])
         item["preview"] = entry if entry and entry.get("who") else None
     state["previews"] = kept
+    return fetched, limited
 
 
 def first_name(user_id, users):
@@ -1042,10 +1086,11 @@ def item_for(issue, waiting, now, accounts, users, me):
     snoozed = parse_time(issue.get("snoozed_until_time"))
     due = waiting["due"]
     # The window a bar fills over. A first response's runs from opening; a
-    # reply's from the customer's last message, which is what starts Pylon's
-    # next-reply clock.
+    # reply's from the customer's last message (falling back to latest_message_time
+    # when absent), which is what starts Pylon's next-reply clock.
     started = parse_time(issue.get("created_at") if waiting["kind"] == "first"
-                         else issue.get("latest_message_time"))
+                         else (issue.get("latest_customer_message_time")
+                               or issue.get("latest_message_time")))
     window = (due - started).total_seconds() if (due and started) else 0
     return {
         "id": str(issue["id"]),
@@ -1195,8 +1240,12 @@ def build(state, now, force=False, told=None):
         if note is None:
             state["snapshot"], synced, age = snapshot, True, 0
 
+    mine_only = bool(state.get("mine_only"))
+    users = _dict(_dict(state.get("users")).get("by_id"))
     ledger = _dict(state.get("notified"))
     items, know_me, identity = render_items(state, snapshot, now)
+    # Attach cached previews first so known "close?" sign-offs suppress banners.
+    attach_previews(api, state, items, [], users, fetch=False)
     banners, kept = plan_banners(items, ledger, know_me)
     if banners and not attempted and age >= FRESH_FOR_BANNER:
         # About to remind from data up to a sync old. Ask Pylon first: the
@@ -1209,10 +1258,27 @@ def build(state, now, force=False, told=None):
             return failed
         if failed_note is None:
             state["snapshot"], snapshot, synced, age = checked, checked, True, 0
+            users = _dict(_dict(state.get("users")).get("by_id"))
             items, know_me, identity = render_items(state, snapshot, now)
+            attach_previews(api, state, items, [], users, fetch=False)
             banners, kept = plan_banners(items, ledger, know_me)
         else:
             note = failed_note
+
+    # On a sync, fetch missing previews for reply items about to banner first
+    # so a customer signing off ("thanks", "sounds good") doesn't trigger a
+    # banner.
+    reply_candidates = sorted(
+        (item for _, item in banners
+         if item["kind"] == "reply" and not item.get("preview")),
+        key=sort_key,
+    )
+    if synced and reply_candidates:
+        fetched_reply, preview_limited = attach_previews(
+            api, state, items, reply_candidates, users, fetch=True)
+        banners, kept = plan_banners(items, ledger, know_me)
+    else:
+        fetched_reply, preview_limited = 0, False
     state["links"] = {i["id"]: i["link"] for i in items if is_pylon_link(i["link"])}
 
     # The ledger is saved before anything is posted, so a run the host kills
@@ -1222,9 +1288,9 @@ def build(state, now, force=False, told=None):
     if banners and notifications_on():
         send_banners(banners)
 
-    mine_only = bool(state.get("mine_only"))
-    users = _dict(_dict(state.get("users")).get("by_id"))
-    attach_previews(api, state, items, visible(items, mine_only)[:MAX_ROWS], users, fetch=synced)
+    attach_previews(api, state, items, visible(items, mine_only)[:MAX_ROWS], users,
+                    fetch=synced and not preview_limited,
+                    limit=max(0, PREVIEWS_PER_POLL - fetched_reply))
     notes = [told, note or ("synced %s ago" % short_duration(age) if age >= 60 else None)]
     if snapshot.get("partial"):
         notes.append("partial sync")
